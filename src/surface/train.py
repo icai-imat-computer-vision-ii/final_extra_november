@@ -42,7 +42,22 @@ class Trainer:
             train_loader: Train loader.
         """
 
-        # TODO
+        # ---------------------------
+        self.model.train()
+        total_loss = 0.0
+
+        for images, targets in train_loader:
+            images = images.to(self.device)
+            targets = targets.to(self.device)
+
+            self.optimizer.zero_grad()
+            predictions = self.model(images)
+            loss = self.criterion(predictions, targets)
+            loss.backward()
+            self.optimizer.step()
+
+            total_loss += loss.item()
+        # ---------------------------
 
         self.training_metrics["train"].append(total_loss / len(train_loader))
 
@@ -54,7 +69,18 @@ class Trainer:
             val_loader: Validation loader.
         """
 
-        # TODO
+        # ---------------------------
+        self.model.eval()
+        total_loss = 0.0
+
+        for images, targets in val_loader:
+            images = images.to(self.device)
+            targets = targets.to(self.device)
+
+            predictions = self.model(images)
+            loss = self.criterion(predictions, targets)
+            total_loss += loss.item()
+        # ---------------------------
 
         self.training_metrics["val"].append(total_loss / len(val_loader))
 
@@ -80,7 +106,21 @@ class Trainer:
             Trained model with the best weights.
         """
 
-        # TODO (start training in epoch 1)
+        # ---------------------------
+        for epoch in tqdm(range(1, epochs + 1)):
+            self._train_one_epoch(train_loader)
+            self._valid_one_epoch(val_loader)
+
+            self.early_stopping(
+                self.training_metrics["val"][-1],
+                self.model.state_dict(),
+                weights_path,
+            )
+            self._print_training_progress(epoch, epochs)
+
+            if self.early_stopping.apply_early_stop:
+                break
+        # ---------------------------
 
         self.model.load_state_dict(
             torch.load(weights_path, map_location=self.device, weights_only=True)

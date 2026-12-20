@@ -71,7 +71,27 @@ def orthogonal_proposals(
         Tangent directions and sphere-projected candidates, each with a leading
         dimension of size ``count``. Candidates are returned before clipping.
     """
-    raise NotImplementedError("TODO: implement orthogonal proposals")
+    # ---------------------------
+    radial = (current - source).flatten()
+    radius = radial.norm()
+    if radius.item() == 0:
+        raise ValueError("source and current must be distinct")
+
+    unit_radial = radial / radius
+    noise = torch.randn(
+        count, radial.numel(), device=source.device, dtype=source.dtype,
+        generator=generator,
+    )
+    tangent = noise - (noise @ unit_radial).unsqueeze(1) * unit_radial
+    tangent = tangent / tangent.norm(dim=1, keepdim=True).clamp_min(1e-12)
+    tangent = tangent * (delta * radius)
+
+    projected = radial.unsqueeze(0) + tangent
+    projected = radius * projected / projected.norm(dim=1, keepdim=True).clamp_min(1e-12)
+    directions = tangent.reshape(count, *source.shape)
+    candidates = source.unsqueeze(0) + projected.reshape(count, *source.shape)
+    return directions, candidates
+    # ---------------------------
 
 
 @dataclass(frozen=True)
@@ -166,7 +186,22 @@ class BoundaryAttack:
         Returns:
             The adversarial input, its label, and the updated step size.
         """
-        raise NotImplementedError("TODO: implement the step toward the source")
+        # ---------------------------
+        for _ in range(self.max_forward_trials):
+            if self._queries >= self.max_queries:
+                break
+
+            candidate = adversarial + epsilon * (source - adversarial)
+            candidate = candidate.clamp(self.lower_bound, self.upper_bound)
+            label = int(self._predict_labels(candidate.unsqueeze(0))[0].item())
+
+            if _is_adversarial(label, original_label, target_label):
+                return candidate, label, min(epsilon * 1.5, 1.0)
+
+            epsilon *= 0.5
+
+        return adversarial, current_label, epsilon
+        # ---------------------------
 
     def attack(
         self,
@@ -194,4 +229,75 @@ class BoundaryAttack:
             The final adversarial input, labels, query and iteration counts,
             and L2 distance as a ``BoundaryAttackResult``.
         """
-        raise NotImplementedError("TODO: implement the Boundary Attack loop")
+        # ---------------------------
+        device = self.device if self.device is not None else original.device
+        source = original.detach().to(device).clone()
+        current = initial_adversarial.detach().to(device).clone()
+
+        if self.max_queries < 2:
+            raise ValueError("At least two queries are required")
+        if source.shape != current.shape:
+            raise ValueError("Inputs must have the same shape")
+        if not _within_bounds(source, self.lower_bound, self.upper_bound):
+            raise ValueError("Original input is outside the bounds")
+        if not _within_bounds(current, self.lower_bound, self.upper_bound):
+            raise ValueError("Initial adversarial input is outside the bounds")
+
+        self._queries = 0
+        self._generator = torch.Generator(device=device)
+        if self.random_seed is None:
+            self._generator.seed()
+        else:
+            self._generator.manual_seed(self.random_seed)
+
+        labels = self._predict_labels(torch.stack((source, current)))
+        original_label = int(labels[0].item())
+        current_label = int(labels[1].item())
+        _validate_initial_labels(original_label, current_label, target_label)
+
+        delta = self.initial_delta
+        epsilon = min(self.initial_epsilon, 1.0)
+        iterations = 0
+
+        while (
+            iterations < self.max_iterations
+            and self._queries < self.max_queries
+            and _distance(source, current) > self.distance_tolerance
+        ):
+            count = min(self.batch_size, self.max_queries - self._queries)
+            if count <= 0:
+                break
+            iterations += 1
+            candidates = self._orthogonal_proposals(source, current, delta, count)
+            labels = self._predict_labels(candidates)
+
+            valid_indices = [
+                i for i in range(count)
+                if _is_adversarial(int(labels[i].item()), original_label, target_label)
+            ]
+            success_rate = len(valid_indices) / count
+
+            if success_rate > 0.5:
+                delta *= 1.5
+            elif success_rate < 0.2:
+                delta *= 0.5
+
+            if not valid_indices:
+                continue
+
+            index = min(valid_indices, key=lambda i: _distance(source, candidates[i]))
+            current = candidates[index]
+            current_label = int(labels[index].item())
+            current, current_label, epsilon = self._step_toward_source(
+                source, current, current_label, original_label, target_label, epsilon
+            )
+
+        return BoundaryAttackResult(
+            adversarial=current,
+            original_label=original_label,
+            adversarial_label=current_label,
+            queries=self._queries,
+            iterations=iterations,
+            l2_distance=_distance(source, current),
+        )
+        # ---------------------------

@@ -74,7 +74,10 @@ class EncoderBlock(nn.Module):
             width' // 2].
         """
 
-        # TODO
+        # ---------------------------
+        res = self.conv(x)
+        return res, self.pool(res)
+        # ---------------------------
 
 
 class DecoderBlock(nn.Module):
@@ -111,7 +114,11 @@ class DecoderBlock(nn.Module):
             Output tensor. Dimensions: [batch, channels', height', width'].
         """
 
-        # TODO
+        # ---------------------------
+        x = self.up(x)
+        x = torch.cat((x, res), dim=1)
+        return self.conv(x)
+        # ---------------------------
 
 
 class UNet(nn.Module):
@@ -136,18 +143,26 @@ class UNet(nn.Module):
         conv_sizes = [16, 32, 64]
 
         # Encoder
-        self.encoder_1 = # TODO
-        self.encoder_2 = # TODO
+        # ---------------------------
+        self.encoder_1 = EncoderBlock(in_channels, conv_sizes[0])
+        self.encoder_2 = EncoderBlock(conv_sizes[0], conv_sizes[1])
+        # ---------------------------
 
         # Bottleneck
-        self.bottleneck = # TODO
+        # ---------------------------
+        self.bottleneck = ConvBlock(conv_sizes[1], conv_sizes[2])
+        # ---------------------------
 
         # Decoder
-        self.decoder_1 = # TODO
-        self.decoder_2 = # TODO
+        # ---------------------------
+        self.decoder_1 = DecoderBlock(conv_sizes[2], conv_sizes[1])
+        self.decoder_2 = DecoderBlock(conv_sizes[1], conv_sizes[0])
+        # ---------------------------
 
         # Classifier
-        self.classifier = # TODO
+        # ---------------------------
+        self.classifier = nn.Conv2d(conv_sizes[0], out_channels, kernel_size=1)
+        # ---------------------------
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass.
@@ -160,7 +175,14 @@ class UNet(nn.Module):
             Normalized output. Dimensions: [batch, out_channels, height, width].
         """
 
-        # TODO
+        # ---------------------------
+        res_1, x = self.encoder_1(x)
+        res_2, x = self.encoder_2(x)
+        x = self.bottleneck(x)
+        x = self.decoder_1(x, res_2)
+        x = self.decoder_2(x, res_1)
+        x = self.classifier(x)
+        # ---------------------------
 
         return F.normalize(x, dim=1)
 

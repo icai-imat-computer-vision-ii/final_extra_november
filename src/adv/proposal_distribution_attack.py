@@ -5,7 +5,17 @@ from collections.abc import Callable
 import torch
 from torch import Tensor
 
-from src.adv.boundary_attack import BoundaryAttackResult, Predictor
+# ---------------------------
+from src.adv.boundary_attack import (
+    BoundaryAttackResult,
+    Predictor,
+    _distance,
+    _is_adversarial,
+    _predict_labels,
+    _validate_initial_labels,
+    _within_bounds,
+)
+# ---------------------------
 
 ProposalDistribution = Callable[[Tensor, torch.Generator], Tensor]
 
@@ -71,4 +81,66 @@ class ProposalDistributionAttack:
             The final adversarial input, labels, query and iteration counts,
             and L2 distance as a ``BoundaryAttackResult``.
         """
-        raise NotImplementedError("TODO: implement the proposal-distribution loop")
+        # ---------------------------
+        device = self.device if self.device is not None else original.device
+        source = original.detach().to(device).clone()
+        current = initial_adversarial.detach().to(device).clone()
+
+        if self.max_queries < 2:
+            raise ValueError("At least two queries are required")
+        if source.shape != current.shape:
+            raise ValueError("Inputs must have the same shape")
+        if not _within_bounds(source, self.lower_bound, self.upper_bound):
+            raise ValueError("Original input is outside the bounds")
+        if not _within_bounds(current, self.lower_bound, self.upper_bound):
+            raise ValueError("Initial adversarial input is outside the bounds")
+
+        labels = _predict_labels(self.predictor, torch.stack((source, current)))
+        original_label = int(labels[0].item())
+        current_label = int(labels[1].item())
+        _validate_initial_labels(original_label, current_label, target_label)
+        queries = 2
+
+        generator = torch.Generator(device=device)
+        if self.random_seed is None:
+            generator.seed()
+        else:
+            generator.manual_seed(self.random_seed)
+
+        distance = _distance(source, current)
+        iterations = 0
+
+        while (
+            iterations < self.max_iterations
+            and queries < self.max_queries
+            and distance > self.distance_tolerance
+        ):
+            iterations += 1
+            eta = self.proposal_distribution(current, generator)
+            candidate = current + eta
+
+            if not _within_bounds(candidate, self.lower_bound, self.upper_bound):
+                continue
+
+            label = int(_predict_labels(self.predictor, candidate.unsqueeze(0))[0].item())
+            queries += 1
+            if not _is_adversarial(label, original_label, target_label):
+                continue
+
+            candidate_distance = _distance(source, candidate)
+            if self.require_improvement and candidate_distance >= distance:
+                continue
+
+            current = candidate
+            current_label = label
+            distance = candidate_distance
+
+        return BoundaryAttackResult(
+            adversarial=current,
+            original_label=original_label,
+            adversarial_label=current_label,
+            queries=queries,
+            iterations=iterations,
+            l2_distance=distance,
+        )
+        # ---------------------------
